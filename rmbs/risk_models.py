@@ -1,26 +1,23 @@
-"""
-src/risk_models.py
+"""Default and prepayment models used by the loan-level engine."""
 
-Implements Abstract Base Classes (Strategy Pattern) for prepayment and default models,
-enabling flexible extensions.
-"""
+from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from src.loan_pool import Loan
+
+from rmbs.loan_pool import Loan
 
 
 class PrepaymentModel(ABC):
-    """Abstract base class for mortgage prepayment probability models."""
+    """Returns a monthly prepayment rate (SMM) for a loan."""
 
     @abstractmethod
     def calculate_monthly_rate(self, loan: Loan) -> float:
-        """Returns the monthly prepayment probability (SMM)."""
         pass
 
 
 class ConstantPrepaymentRateModel(PrepaymentModel):
-    """Models prepayment using a flat annualized Constant Prepayment Rate (CPR)."""
+    """Flat annual CPR converted to SMM."""
 
     def __init__(self, cpr_annual: float = 0.10):
         self.cpr_annual = min(max(cpr_annual, 0.0), 0.99)
@@ -31,7 +28,8 @@ class ConstantPrepaymentRateModel(PrepaymentModel):
 
 class PSAModel(PrepaymentModel):
     """
-    Models prepayment utilizing the standard Public Securities Association (PSA) curve.
+    PSA curve: CPR rises linearly to 6% CPR at month 30, then stays flat.
+    `speed` is a percent of that curve, so 100 is 100 PSA.
     """
 
     def __init__(self, speed: float = 100.0):
@@ -46,18 +44,30 @@ class PSAModel(PrepaymentModel):
 
 
 class DefaultModel(ABC):
-    """Abstract base class for mortgage default probability models."""
+    """Returns a monthly default rate for a loan."""
 
     @abstractmethod
     def calculate_monthly_rate(self, loan: Loan) -> float:
-        """Returns the monthly probability of default (MDR)."""
         pass
+
+
+class ZeroDefaultModel(DefaultModel):
+    def calculate_monthly_rate(self, loan: Loan) -> float:
+        return 0.0
+
+
+class ZeroPrepaymentModel(PrepaymentModel):
+    def calculate_monthly_rate(self, loan: Loan) -> float:
+        return 0.0
 
 
 class LogisticDefaultModel(DefaultModel):
     """
-    Implements a logistic regression hazard model based on borrower FICO 
-    and current loan-to-value (LTV) ratio.
+    Maps a base annual default probability to a monthly rate.
+
+    The annual probability is shifted with a logistic curve using FICO and
+    current LTV. This is a scoring heuristic, not a fitted credit model.
+    LTV changes only because principal amortizes; home prices are constant.
     """
 
     def __init__(
@@ -78,8 +88,11 @@ class LogisticDefaultModel(DefaultModel):
         fico_diff = loan.fico - 680
         ltv_diff_percent = (loan.ltv - 0.8) * 100.0
 
-        z = intercept + (self.fico_weight * fico_diff) + (self.ltv_weight * ltv_diff_percent)
+        z = (
+            intercept
+            + (self.fico_weight * fico_diff)
+            + (self.ltv_weight * ltv_diff_percent)
+        )
         pd_annual = 1.0 / (1.0 + math.exp(-z))
-        
         pd_monthly = 1.0 - (1.0 - pd_annual) ** (1.0 / 12.0)
         return min(max(pd_monthly, 0.0), 1.0)
